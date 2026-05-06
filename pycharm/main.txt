@@ -1,0 +1,114 @@
+from flask import Flask, render_template, request
+from flask_cors import CORS
+import requests
+from bs4 import BeautifulSoup as bs
+import pymongo
+
+app = Flask(__name__)
+CORS(app)
+
+# MongoDB Connection
+client = pymongo.MongoClient("mongodb://localhost:27017/")
+db = client["crawlerDB"]
+
+
+@app.route("/", methods=["GET", "POST"])
+def index():
+    if request.method == "POST":
+        search = request.form.get("content")
+
+        if not search:
+            return render_template("index.html", error="Please enter a product name")
+
+        # ✅ Better search formatting
+        searchString = search.replace(" ", "+")
+        collection = db[searchString]
+
+        # ✅ Return cached data if exists
+        if collection.count_documents({}) > 0:
+            reviews = list(collection.find({}, {"_id": 0}))
+            return render_template("results.html", reviews=reviews)
+
+        # ✅ Flipkart search URL
+        flipkart_url = "https://www.flipkart.com/search?q=" + searchString
+
+        headers = {
+            "User-Agent": "Mozilla/5.0"
+        }
+
+        # ✅ Request search page
+        response = requests.get(flipkart_url, headers=headers)
+
+        if response.status_code != 200:
+            return render_template("index.html", error="Failed to fetch data from Flipkart")
+
+        flipkart_html = bs(response.text, "html.parser")
+
+        # ✅ Get product links (UPDATED SELECTOR)
+        products = flipkart_html.select("a._1fQZEK")
+
+        if len(products) == 0:
+            return render_template("index.html", error="No products found")
+
+        product_link = "https://www.flipkart.com" + products[0].get("href")
+
+        # ✅ Open product page
+        prod_res = requests.get(product_link, headers=headers)
+
+        if prod_res.status_code != 200:
+            return render_template("index.html", error="Failed to open product page")
+
+        prod_html = bs(prod_res.text, "html.parser")
+
+        # ✅ Extract review section
+        commentboxes = prod_html.find_all('div', {'class': "_3nrCtb"})
+
+        if len(commentboxes) == 0:
+            return render_template("index.html", error="No reviews found")
+
+        reviews = []
+
+        for commentbox in commentboxes:
+            try:
+                name = commentbox.find('p', {'class': '_2sc7ZR'}).text
+            except:
+                name = 'No Name'
+
+            try:
+                rating = commentbox.find('div', {'class': '_3LWZlK'}).text
+            except:
+                rating = 'No Rating'
+
+            try:
+                commentHead = commentbox.find('p', {'class': '_2-N8zT'}).text
+            except:
+                commentHead = 'No Heading'
+
+            try:
+                custComment = commentbox.find('div', {'class': 't-ZTKy'}).text
+            except:
+                custComment = 'No Comment'
+
+            mydict = {
+                "Product": search,
+                "Name": name,
+                "Rating": rating,
+                "CommentHead": commentHead,
+                "Comment": custComment
+            }
+
+            collection.insert_one(mydict)
+            reviews.append(mydict)
+
+        return render_template("results.html", reviews=reviews)
+
+    return render_template("index.html")
+
+
+if __name__ == "__main__":
+    app.run(debug=True)
+
+
+
+Pip install flask flask-cors requests beautifulsoup4 pymongo
+python main.py
